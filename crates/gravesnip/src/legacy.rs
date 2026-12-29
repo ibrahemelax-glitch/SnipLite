@@ -655,7 +655,7 @@ mod tests {
                 Some("DisplayName")
             )
             .as_deref(),
-            Some("gravesnip")
+            Some("SnipLite")
         );
         // Nothing left to repair on the next start.
         assert!(!registration::registration_is_dangling_at(r.root));
