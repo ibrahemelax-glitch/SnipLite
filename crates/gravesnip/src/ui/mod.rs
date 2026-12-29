@@ -25,7 +25,7 @@ pub mod settings;
 use gravesnip_xaml as x;
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::mpsc;
 use windows::core::{w, Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -33,9 +33,7 @@ use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
-use windows::Win32::System::LibraryLoader::{
-    GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH,
-};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_SINGLETHREADED};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -321,25 +319,18 @@ pub fn apply_root_bg(root: &x::FrameworkElement) {
     }
 }
 
-// ---------- WinUI 2.8 loader (Win11 Dynamic Dependency + Win10 fallback) ----------
+// ---------- WinUI 2.8 loader (Win11 Dynamic Dependency + Win10 Reg-Free WinRT) ----------
 
-static MUX_GET_FACTORY: AtomicUsize = AtomicUsize::new(0);
-
-type DllGetActivationFactoryFn =
-    unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
-type GetActivationFactoryCallback =
-    unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
-
-unsafe extern "system" fn mux_factory_trampoline(
-    activatable_class_id: *mut c_void,
-    factory: *mut *mut c_void,
-) -> HRESULT {
-    let p = MUX_GET_FACTORY.load(Ordering::Acquire);
-    if p == 0 {
-        return HRESULT(0x80040154u32 as i32); // REGDB_E_CLASSNOTREG
+fn copy_if_stale(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    let src_len = std::fs::metadata(src)?.len();
+    if std::fs::metadata(dst).is_ok_and(|m| m.len() == src_len) {
+        return Ok(());
     }
-    let f: DllGetActivationFactoryFn = std::mem::transmute(p);
-    f(activatable_class_id, factory)
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(src, dst)?;
+    Ok(())
 }
 
 /// Extracts all ActivatableClassId values from Microsoft.UI.Xaml.2.8 AppxManifest.xml.
@@ -363,10 +354,26 @@ fn parse_activatable_classes(manifest: &str) -> Vec<String> {
 }
 
 /// Loads Microsoft.UI.Xaml.2.8 on Windows 10 (without AddPackageDependency) by
-/// resolving the installed framework package path, loading Microsoft.UI.Xaml.dll,
-/// and registering its activatable classes via combase!RoRegisterActivationFactories.
+/// mirroring the installed x64 framework DLL into the app data cache and
+/// activating a side-by-side Registration-Free WinRT manifest on the UI thread.
 fn add_winui_win10() -> windows_core::Result<()> {
     use windows::Win32::Storage::Packaging::Appx::*;
+    #[repr(C)]
+    struct ActCtxW {
+        cb_size: u32,
+        dw_flags: u32,
+        lp_source: PCWSTR,
+        w_processor_architecture: u16,
+        w_lang_id: u16,
+        lp_assembly_directory: PCWSTR,
+        lp_resource_name: PCWSTR,
+        lp_application_name: PCWSTR,
+        h_module: *mut c_void,
+    }
+    type CreateActCtxFn = unsafe extern "system" fn(*const ActCtxW) -> isize;
+    type ActivateActCtxFn = unsafe extern "system" fn(isize, *mut usize) -> i32;
+    const ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID: u32 = 0x0000_0004;
+
     unsafe {
         let family = w!("Microsoft.UI.Xaml.2.8_8wekyb3d8bbwe");
         let mut count = 0u32;
@@ -441,23 +448,26 @@ fn add_winui_win10() -> windows_core::Result<()> {
                 0x80070490u32 as i32,
             )));
         };
-        let dll_path = pkg_dir.join("Microsoft.UI.Xaml.dll");
-        let manifest_path = pkg_dir.join("AppxManifest.xml");
         crate::metrics::note("winui_win10_dir", &pkg_dir.display().to_string());
 
-        let hmod = LoadLibraryExW(
-            &HSTRING::from(dll_path.as_os_str()),
-            None,
-            LOAD_WITH_ALTERED_SEARCH_PATH,
-        )?;
-        let Some(gaf) = GetProcAddress(hmod, windows::core::s!("DllGetActivationFactory")) else {
-            crate::metrics::note("winui_win10", "DllGetActivationFactory export missing");
-            return Err(windows_core::Error::from_hresult(HRESULT(
-                0x80004005u32 as i32,
-            )));
-        };
-        MUX_GET_FACTORY.store(gaf as usize, Ordering::Release);
+        let cache = crate::app::data_dir().join("winui28");
+        let files = [
+            "Microsoft.UI.Xaml.dll",
+            "resources.pri",
+            r"Microsoft.UI.Xaml\Assets\NoiseAsset_256x256_PNG.png",
+        ];
+        for rel in files {
+            let src = pkg_dir.join(rel);
+            let dst = cache.join(rel);
+            if let Err(e) = copy_if_stale(&src, &dst) {
+                crate::metrics::note("winui_win10_copy_failed", &format!("{rel}: {e}"));
+                return Err(windows_core::Error::from_hresult(HRESULT(
+                    0x80070005u32 as i32,
+                )));
+            }
+        }
 
+        let manifest_path = pkg_dir.join("AppxManifest.xml");
         let manifest = std::fs::read_to_string(&manifest_path).unwrap_or_default();
         let class_names = parse_activatable_classes(&manifest);
         crate::metrics::note("winui_win10_classes", &class_names.len().to_string());
@@ -467,52 +477,80 @@ fn add_winui_win10() -> windows_core::Result<()> {
             )));
         }
 
-        // combase!RoRegisterActivationFactories registers all WinUI 2.8 classes in-process.
-        type WinCreateStrFn =
-            unsafe extern "system" fn(*const u16, u32, *mut *mut c_void) -> HRESULT;
-        type WinDeleteStrFn = unsafe extern "system" fn(*mut c_void) -> HRESULT;
-        type RoRegisterFn = unsafe extern "system" fn(
-            *const *mut c_void,
-            *const GetActivationFactoryCallback,
-            u32,
-            *mut isize,
-        ) -> HRESULT;
-        let combase = GetModuleHandleW(w!("combase.dll"))?;
-        let (Some(ro_reg_ptr), Some(wcs_ptr), Some(wds_ptr)) = (
-            GetProcAddress(combase, windows::core::s!("RoRegisterActivationFactories")),
-            GetProcAddress(combase, windows::core::s!("WindowsCreateString")),
-            GetProcAddress(combase, windows::core::s!("WindowsDeleteString")),
+        let mut sxs = String::from(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+             <assembly manifestVersion=\"1.0\" xmlns=\"urn:schemas-microsoft-com:asm.v1\">\n\
+               <assemblyIdentity type=\"win32\" name=\"SnipLite.WinUI28\" \
+             version=\"1.0.0.0\" processorArchitecture=\"amd64\"/>\n\
+               <file name=\"Microsoft.UI.Xaml.dll\">\n",
+        );
+        for name in &class_names {
+            sxs.push_str("    <activatableClass name=\"");
+            sxs.push_str(name);
+            sxs.push_str(
+                "\" threadingModel=\"both\" xmlns=\"urn:schemas-microsoft-com:winrt.v1\" />\n",
+            );
+        }
+        sxs.push_str("  </file>\n</assembly>\n");
+        let sxs_path = cache.join("winui28.manifest");
+        let unchanged = std::fs::read_to_string(&sxs_path).is_ok_and(|cur| cur == sxs);
+        let write_res = if unchanged {
+            Ok(())
+        } else {
+            std::fs::write(&sxs_path, sxs.as_bytes())
+        };
+        if let Err(e) = write_res {
+            crate::metrics::note("winui_win10_manifest_failed", &format!("{e}"));
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x80070005u32 as i32,
+            )));
+        }
+
+        let k32 = GetModuleHandleW(w!("kernel32.dll"))?;
+        let (Some(p_create), Some(p_activate)) = (
+            GetProcAddress(k32, windows::core::s!("CreateActCtxW")),
+            GetProcAddress(k32, windows::core::s!("ActivateActCtx")),
         ) else {
-            crate::metrics::note("winui_win10", "combase WinRT exports missing");
             return Err(windows_core::Error::from_hresult(HRESULT(
                 0x80004001u32 as i32,
             )));
         };
-        let ro_reg: RoRegisterFn = std::mem::transmute(ro_reg_ptr);
-        let win_create_str: WinCreateStrFn = std::mem::transmute(wcs_ptr);
-        let win_delete_str: WinDeleteStrFn = std::mem::transmute(wds_ptr);
-        let mut raw_ids: Vec<*mut c_void> = Vec::with_capacity(class_names.len());
-        for name in &class_names {
-            let u16s: Vec<u16> = name.encode_utf16().collect();
-            let mut hs: *mut c_void = std::ptr::null_mut();
-            if win_create_str(u16s.as_ptr(), u16s.len() as u32, &mut hs).is_ok() && !hs.is_null() {
-                raw_ids.push(hs);
-            }
+        let create_act_ctx: CreateActCtxFn = std::mem::transmute(p_create);
+        let activate_act_ctx: ActivateActCtxFn = std::mem::transmute(p_activate);
+
+        let src_h = HSTRING::from(sxs_path.as_os_str());
+        let dir_h = HSTRING::from(cache.as_os_str());
+        let ac = ActCtxW {
+            cb_size: std::mem::size_of::<ActCtxW>() as u32,
+            dw_flags: ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID,
+            lp_source: PCWSTR(src_h.as_ptr()),
+            w_processor_architecture: 0,
+            w_lang_id: 0,
+            lp_assembly_directory: PCWSTR(dir_h.as_ptr()),
+            lp_resource_name: PCWSTR::null(),
+            lp_application_name: PCWSTR::null(),
+            h_module: std::ptr::null_mut(),
+        };
+        let h_act = create_act_ctx(&ac);
+        if h_act == -1 || h_act == 0 {
+            let err = windows::Win32::Foundation::GetLastError();
+            crate::metrics::note("winui_win10_actctx_failed", &format!("{err:?}"));
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x800736B1u32 as i32,
+            )));
         }
-        let callbacks: Vec<GetActivationFactoryCallback> =
-            vec![mux_factory_trampoline; raw_ids.len()];
-        let mut cookie: isize = 0;
-        let hr = ro_reg(
-            raw_ids.as_ptr(),
-            callbacks.as_ptr(),
-            raw_ids.len() as u32,
-            &mut cookie,
-        );
-        for hs in raw_ids {
-            let _ = win_delete_str(hs);
+        // Keep the activation context active for the lifetime of the XAML thread.
+        let mut cookie: usize = 0;
+        let ok = activate_act_ctx(h_act, &mut cookie);
+        if ok == 0 {
+            let err = windows::Win32::Foundation::GetLastError();
+            crate::metrics::note("winui_win10_activate_failed", &format!("{err:?}"));
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x800736B1u32 as i32,
+            )));
         }
-        crate::metrics::note("winui_win10_roreg", &format!("0x{:08X}", hr.0 as u32));
-        hr.ok()
+        crate::metrics::note("winui_win10_actctx", "ok");
+        Ok(())
     }
 }
 
