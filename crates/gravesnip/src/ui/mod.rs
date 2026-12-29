@@ -377,7 +377,7 @@ fn add_winui_win10() -> windows_core::Result<()> {
             &mut count,
             None,
             &mut buf_len,
-            PWSTR::null(),
+            None,
             None,
         );
         if count == 0 || buf_len == 0 {
@@ -394,7 +394,7 @@ fn add_winui_win10() -> windows_core::Result<()> {
             &mut count,
             Some(ptrs.as_mut_ptr()),
             &mut buf_len,
-            PWSTR(buf.as_mut_ptr()),
+            Some(PWSTR(buf.as_mut_ptr())),
             None,
         );
         if err.is_err() || count == 0 || ptrs[0].is_null() {
@@ -404,7 +404,7 @@ fn add_winui_win10() -> windows_core::Result<()> {
             )));
         }
         let mut path_len = 0u32;
-        let _ = GetPackagePathByFullName(PCWSTR(ptrs[0].0), &mut path_len, PWSTR::null());
+        let _ = GetPackagePathByFullName(PCWSTR(ptrs[0].0), &mut path_len, None);
         if path_len == 0 {
             crate::metrics::note("winui_win10", "GetPackagePathByFullName returned len 0");
             return Err(windows_core::Error::from_hresult(HRESULT(
@@ -415,7 +415,7 @@ fn add_winui_win10() -> windows_core::Result<()> {
         let perr = GetPackagePathByFullName(
             PCWSTR(ptrs[0].0),
             &mut path_len,
-            PWSTR(path_buf.as_mut_ptr()),
+            Some(PWSTR(path_buf.as_mut_ptr())),
         );
         if perr.is_err() {
             crate::metrics::note("winui_win10", &format!("GetPackagePath failed: {perr:?}"));
@@ -455,6 +455,8 @@ fn add_winui_win10() -> windows_core::Result<()> {
         }
 
         // combase!RoRegisterActivationFactories registers all WinUI 2.8 classes in-process.
+        type WinCreateStrFn = unsafe extern "system" fn(*const u16, u32, *mut *mut c_void) -> HRESULT;
+        type WinDeleteStrFn = unsafe extern "system" fn(*mut c_void) -> HRESULT;
         type RoRegisterFn = unsafe extern "system" fn(
             *const *mut c_void,
             *const GetActivationFactoryCallback,
@@ -462,17 +464,27 @@ fn add_winui_win10() -> windows_core::Result<()> {
             *mut isize,
         ) -> HRESULT;
         let combase = GetModuleHandleW(w!("combase.dll"))?;
-        let Some(ro_reg_ptr) =
-            GetProcAddress(combase, windows::core::s!("RoRegisterActivationFactories"))
-        else {
-            crate::metrics::note("winui_win10", "RoRegisterActivationFactories missing");
+        let (Some(ro_reg_ptr), Some(wcs_ptr), Some(wds_ptr)) = (
+            GetProcAddress(combase, windows::core::s!("RoRegisterActivationFactories")),
+            GetProcAddress(combase, windows::core::s!("WindowsCreateString")),
+            GetProcAddress(combase, windows::core::s!("WindowsDeleteString")),
+        ) else {
+            crate::metrics::note("winui_win10", "combase WinRT exports missing");
             return Err(windows_core::Error::from_hresult(HRESULT(
                 0x80004001u32 as i32,
             )));
         };
         let ro_reg: RoRegisterFn = std::mem::transmute(ro_reg_ptr);
-        let hstrings: Vec<HSTRING> = class_names.iter().map(HSTRING::from).collect();
-        let raw_ids: Vec<*mut c_void> = hstrings.iter().map(|h| h.as_raw()).collect();
+        let win_create_str: WinCreateStrFn = std::mem::transmute(wcs_ptr);
+        let win_delete_str: WinDeleteStrFn = std::mem::transmute(wds_ptr);
+        let mut raw_ids: Vec<*mut c_void> = Vec::with_capacity(class_names.len());
+        for name in &class_names {
+            let u16s: Vec<u16> = name.encode_utf16().collect();
+            let mut hs: *mut c_void = std::ptr::null_mut();
+            if win_create_str(u16s.as_ptr(), u16s.len() as u32, &mut hs).is_ok() && !hs.is_null() {
+                raw_ids.push(hs);
+            }
+        }
         let callbacks: Vec<GetActivationFactoryCallback> =
             vec![mux_factory_trampoline; raw_ids.len()];
         let mut cookie: isize = 0;
@@ -482,6 +494,9 @@ fn add_winui_win10() -> windows_core::Result<()> {
             raw_ids.len() as u32,
             &mut cookie,
         );
+        for hs in raw_ids {
+            let _ = win_delete_str(hs);
+        }
         crate::metrics::note("winui_win10_roreg", &format!("0x{:08X}", hr.0 as u32));
         hr.ok()
     }

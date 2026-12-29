@@ -297,7 +297,7 @@ pub fn run(first: Forwarded, lock: InstanceLock) {
         let _ = SetTimer(Some(hwnd), TIMER_HEARTBEAT, 500, None);
         crate::watchdog::start();
         // Update check against upstream LoreanXavier/gravesnip is disabled in SnipLite.
-        sync_hotkeys(hwnd, &settings());
+        sync_hotkeys(hwnd, &self::settings());
         start_handler_watch(hwnd);
         instance::serve(|m| {
             QUEUE.lock().unwrap().push_back(m);
