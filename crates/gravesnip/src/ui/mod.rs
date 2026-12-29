@@ -314,12 +314,8 @@ pub fn apply_root_bg(root: &x::FrameworkElement) {
         } else {
             (0xF3, 0xF3, 0xF3)
         };
-        if let Ok(brush) = x::SolidColorBrush::CreateInstanceWithColor(x::Color {
-            a: 255,
-            r,
-            g,
-            b,
-        }) {
+        if let Ok(brush) = x::SolidColorBrush::CreateInstanceWithColor(x::Color { a: 255, r, g, b })
+        {
             let _ = panel.SetBackground(&brush);
         }
     }
@@ -544,20 +540,17 @@ fn add_winui_dependency() -> windows_core::Result<()> {
                         crate::metrics::note("winui_mode", "dynamic_dependency");
                         return Ok(());
                     }
-                    crate::metrics::note(
-                        "winui_dd_add_failed",
-                        &format!("0x{:08X}", hr2.0 as u32),
-                    );
+                    crate::metrics::note("winui_dd_add_failed", &format!("0x{:08X}", hr2.0 as u32));
                 } else {
-                    crate::metrics::note(
-                        "winui_dd_try_failed",
-                        &format!("0x{:08X}", hr.0 as u32),
-                    );
+                    crate::metrics::note("winui_dd_try_failed", &format!("0x{:08X}", hr.0 as u32));
                 }
             }
         }
     }
-    crate::metrics::note("winui_mode", &format!("win10_fallback (build {})", os_build()));
+    crate::metrics::note(
+        "winui_mode",
+        &format!("win10_fallback (build {})", os_build()),
+    );
     add_winui_win10()
 }
 

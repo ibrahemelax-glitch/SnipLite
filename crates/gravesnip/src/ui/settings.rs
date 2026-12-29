@@ -542,9 +542,7 @@ pub fn build(
         up(|s| s.system_audio_on_by_default = v)
     });
     on_toggled(&root, "StartAtLogin", |v| up(|s| s.start_at_login = v));
-    on_toggled(&root, "HotkeyPrtScn", |v| {
-        up(|s| s.hotkey_print_screen = v)
-    });
+    on_toggled(&root, "HotkeyPrtScn", |v| up(|s| s.hotkey_print_screen = v));
     on_toggled(&root, "HotkeyRecord", |v| up(|s| s.hotkey_record = v));
     on_toggled(&root, "HotkeyText", |v| up(|s| s.hotkey_text_extract = v));
     on_toggled(&root, "RecCursor", |v| up(|s| s.recording.show_cursor = v));
