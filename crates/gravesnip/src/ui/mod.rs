@@ -451,19 +451,29 @@ fn add_winui_win10() -> windows_core::Result<()> {
         crate::metrics::note("winui_win10_dir", &pkg_dir.display().to_string());
 
         let cache = crate::app::data_dir().join("winui28");
-        let files = [
-            "Microsoft.UI.Xaml.dll",
-            "resources.pri",
-            r"Microsoft.UI.Xaml\Assets\NoiseAsset_256x256_PNG.png",
-        ];
-        for rel in files {
-            let src = pkg_dir.join(rel);
-            let dst = cache.join(rel);
-            if let Err(e) = copy_if_stale(&src, &dst) {
-                crate::metrics::note("winui_win10_copy_failed", &format!("{rel}: {e}"));
-                return Err(windows_core::Error::from_hresult(HRESULT(
-                    0x80070005u32 as i32,
-                )));
+        if let Err(e) = copy_if_stale(
+            &pkg_dir.join("Microsoft.UI.Xaml.dll"),
+            &cache.join("Microsoft.UI.Xaml.dll"),
+        ) {
+            crate::metrics::note("winui_win10_copy_failed", &format!("{e}"));
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x80070005u32 as i32,
+            )));
+        }
+
+        // System XAML MRT resolves WinUI 2.8 theme resources from resources.pri
+        // next to the exe; mirror it before Application/WindowsXamlManager open it.
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+        if let Some(exe_dir) = exe_dir {
+            for rel in [
+                "resources.pri",
+                r"Microsoft.UI.Xaml\Assets\NoiseAsset_256x256_PNG.png",
+            ] {
+                if let Err(e) = copy_if_stale(&pkg_dir.join(rel), &exe_dir.join(rel)) {
+                    crate::metrics::note("winui_win10_pri_failed", &format!("{rel}: {e}"));
+                }
             }
         }
 
