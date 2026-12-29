@@ -455,7 +455,8 @@ fn add_winui_win10() -> windows_core::Result<()> {
         }
 
         // combase!RoRegisterActivationFactories registers all WinUI 2.8 classes in-process.
-        type WinCreateStrFn = unsafe extern "system" fn(*const u16, u32, *mut *mut c_void) -> HRESULT;
+        type WinCreateStrFn =
+            unsafe extern "system" fn(*const u16, u32, *mut *mut c_void) -> HRESULT;
         type WinDeleteStrFn = unsafe extern "system" fn(*mut c_void) -> HRESULT;
         type RoRegisterFn = unsafe extern "system" fn(
             *const *mut c_void,
