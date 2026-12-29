@@ -1067,6 +1067,7 @@ fn wire(w: &Win) {
         super::editor_cmds::save_as(h);
     });
     click(cmd, "EdCopy", h, super::editor_cmds::copy);
+    click(cmd, "EdFolderBar", h, super::editor_cmds::open_folder);
     click_free(cmd, "EdShare", h, super::editor_cmds::share);
     click(cmd, "EdZoom100", h, |w| {
         let fx = w.ed.zoom_to(1.0);

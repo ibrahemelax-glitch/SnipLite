@@ -9,13 +9,13 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "LoreanXavier"
-      VALUE "FileDescription", "gravesnip"
+      VALUE "CompanyName", "ibrahemelax-glitch"
+      VALUE "FileDescription", "SnipLite"
       VALUE "FileVersion", "1.0.0"
-      VALUE "ProductName", "gravesnip"
+      VALUE "ProductName", "SnipLite"
       VALUE "ProductVersion", "1.0.0"
-      VALUE "OriginalFilename", "gravesnip.exe"
-      VALUE "LegalCopyright", "MIT License"
+      VALUE "OriginalFilename", "SnipLite.exe"
+      VALUE "LegalCopyright", "MIT License (based on gravesnip by LoreanXavier)"
     END
   END
   BLOCK "VarFileInfo"

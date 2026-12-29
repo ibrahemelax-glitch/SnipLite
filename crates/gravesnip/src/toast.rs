@@ -25,19 +25,22 @@ fn esc(s: &str) -> String {
 }
 
 /// Shows the capture toast. `id` comes back in WM_APP_TOAST_CLICK's wParam.
+/// lParam is 1 for "Open folder", 0 for opening the editor/player.
 /// Toast for a saved recording (no hero image; the file is a video).
 pub fn show_recording(notify: HWND, id: usize, video: &Path) -> windows::core::Result<()> {
     show_xml(
         notify,
         id,
         format!(
-            r#"<toast launch="open:{id}" activationType="foreground"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text><text>{}</text></binding></visual><audio silent="true"/></toast>"#,
+            r#"<toast launch="open:{id}" activationType="foreground"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text><text>{}</text></binding></visual><actions><action content="{}" arguments="folder:{id}" activationType="foreground"/><action content="{}" arguments="open:{id}" activationType="foreground"/></actions><audio silent="true"/></toast>"#,
             esc(tr(S::ToastVideoTitle)),
             esc(tr(S::ToastVideoBody)),
             esc(&video
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default())
+                .unwrap_or_default()),
+            esc(tr(S::ToastOpenFolder)),
+            esc(tr(S::ToastOpen)),
         ),
     )
 }
@@ -55,13 +58,15 @@ pub fn show_capture(
         (true, _) => (tr(S::ToastVideoTitle), tr(S::ToastVideoBody)),
     };
     let xml = format!(
-        r#"<toast launch="open:{id}" activationType="foreground"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text><image placement="hero" src="{}"/></binding></visual><audio silent="true"/></toast>"#,
+        r#"<toast launch="open:{id}" activationType="foreground"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text><image placement="hero" src="{}"/></binding></visual><actions><action content="{}" arguments="folder:{id}" activationType="foreground"/><action content="{}" arguments="open:{id}" activationType="foreground"/></actions><audio silent="true"/></toast>"#,
         esc(title),
         esc(body),
         esc(&format!(
             "file:///{}",
             image.display().to_string().replace('\\', "/")
-        ))
+        )),
+        esc(tr(S::ToastOpenFolder)),
+        esc(tr(S::ToastEdit)),
     );
     show_xml(notify, id, xml)
 }
@@ -178,15 +183,19 @@ fn show_xml(notify: HWND, id: usize, xml: String) -> windows::core::Result<()> {
         ToastNotification,
         windows::core::IInspectable,
     >::new(move |_, args| {
-        let _ = args
+        let a = args
             .as_ref()
-            .and_then(|a| a.cast::<ToastActivatedEventArgs>().ok());
+            .and_then(|a| a.cast::<ToastActivatedEventArgs>().ok())
+            .and_then(|a| a.Arguments().ok())
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let action = if a.starts_with("folder:") { 1 } else { 0 };
         unsafe {
             let _ = PostMessageW(
                 Some(HWND(hwnd as _)),
                 WM_APP_TOAST_CLICK,
                 WPARAM(id),
-                LPARAM(0),
+                LPARAM(action),
             );
         }
         Ok(())

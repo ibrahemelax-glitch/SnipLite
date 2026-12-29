@@ -213,7 +213,7 @@ pub fn ink_bar() -> String {
     );
     let scan = format!(
         r#"<Grid><FontIcon Glyph="{}" FontSize="18" FontFamily="{FONT}"/><FontIcon Glyph="{}" FontSize="9" FontFamily="{FONT}"/></Grid>"#,
-        glyph(0xF1A2),
+        glyph(crate::glyphs::scan_cp()),
         glyph(0xE8E4)
     );
     let pen_fly = format!(
@@ -293,6 +293,7 @@ pub fn command_bar() -> String {
 </Button>
 <Button x:Name="EdSave" {subtle} {save_tip}>{save_i}</Button>
 <Button x:Name="EdCopy" {subtle} {copy_tip}>{copy_i}</Button>
+<Button x:Name="EdFolderBar" {subtle} {folder_tip}>{folder_i}</Button>
 <Button x:Name="EdShare" {subtle} {share_tip}>{share_i}</Button>
 <Rectangle Width="1" Height="24" Margin="7,0,7,0" VerticalAlignment="Center" Fill="{{ThemeResource DividerStrokeColorDefaultBrush}}"/>
 <Button x:Name="EdMore" Width="36" Height="36" Margin="2,0,8,0" Padding="0" Background="Transparent" BorderThickness="0" {more_tip}>{more_i}
@@ -315,6 +316,8 @@ pub fn command_bar() -> String {
         save_i = icon(0xE74E, 16),
         copy_tip = tip(tr(S::EdCopyTip)),
         copy_i = icon(0xE8C8, 16),
+        folder_tip = tip(tr(S::EdOpenShotsFolder)),
+        folder_i = icon(0xEB9F, 16),
         share_tip = tip(tr(S::EdShare)),
         share_i = icon(0xE72D, 16),
         more_tip = tip(tr(S::MoreOptions)),
@@ -677,6 +680,7 @@ mod tests {
             "EdFillC",
             "EdFillOpacity",
             "EdFolder",
+            "EdFolderBar",
             "EdFontName",
             "EdFontSize",
             "EdHScroll",

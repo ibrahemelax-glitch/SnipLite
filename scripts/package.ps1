@@ -40,26 +40,26 @@ $dist = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $repo 
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force $dist | Out-Null
 
-$setupName = "gravesnip-$ver-x64-setup.exe"
-$zipName = "gravesnip-$ver-x64-portable.zip"
+$setupName = "SnipLite-$ver-x64-setup.exe"
+$zipName = "SnipLite-$ver-x64-portable.zip"
 $setup = Join-Path $dist $setupName
 Copy-Item $exe $setup
 
 $stage = Join-Path $dist 'portable'
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item $exe (Join-Path $stage 'gravesnip.exe')
+Copy-Item $exe (Join-Path $stage 'SnipLite.exe')
 Copy-Item $pri (Join-Path $stage 'resources.pri')
 @"
-gravesnip portable
+SnipLite portable (English fork of LoreanXavier/gravesnip, MIT)
 
 This file turns on portable mode: settings and other app data are kept in
-the data folder next to gravesnip.exe instead of %LOCALAPPDATA%\gravesnip.
+the data folder next to SnipLite.exe instead of %LOCALAPPDATA%\gravesnip.
 Delete this file to use the normal location.
 
-gravesnip still registers itself as the Win+Shift+S handler for your user
+SnipLite registers itself as an ms-screenclip handler for your user
 account when it starts. To undo that before deleting the folder, run:
 
-    gravesnip.exe --unregister
+    SnipLite.exe --unregister
 "@ | Set-Content -Encoding utf8 (Join-Path $stage 'portable.txt')
 $zip = Join-Path $dist $zipName
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip

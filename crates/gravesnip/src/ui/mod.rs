@@ -24,7 +24,8 @@ pub mod settings;
 
 use gravesnip_xaml as x;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use windows::core::{w, Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -32,7 +33,9 @@ use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH,
+};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_SINGLETHREADED};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -256,29 +259,306 @@ unsafe trait IXamlSourceTransparency: IUnknown {
     fn put_IsBackgroundTransparent(&self, value: bool) -> HRESULT;
 }
 
-fn add_winui_dependency() -> windows_core::Result<()> {
+/// Returns the real Windows OS build number via ntdll!RtlGetVersion.
+pub fn os_build() -> u32 {
+    static B: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *B.get_or_init(|| {
+        #[repr(C)]
+        struct OsVersionInfoW {
+            size: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            platform: u32,
+            csd_version: [u16; 128],
+        }
+        type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfoW) -> i32;
+        unsafe {
+            let Ok(ntdll) = GetModuleHandleW(w!("ntdll.dll")) else {
+                return 0;
+            };
+            let Some(p) = GetProcAddress(ntdll, windows::core::s!("RtlGetVersion")) else {
+                return 0;
+            };
+            let f: RtlGetVersionFn = std::mem::transmute(p);
+            let mut info = OsVersionInfoW {
+                size: std::mem::size_of::<OsVersionInfoW>() as u32,
+                major: 0,
+                minor: 0,
+                build: 0,
+                platform: 0,
+                csd_version: [0; 128],
+            };
+            if f(&mut info) == 0 {
+                info.build
+            } else {
+                0
+            }
+        }
+    })
+}
+
+/// True on Windows 11 (build 22000+), where Mica and Dynamic Dependency APIs exist.
+pub fn is_win11() -> bool {
+    os_build() >= 22000
+}
+
+/// Applies the opaque Win10 background brush (or transparent on Win11) to a root Panel.
+pub fn apply_root_bg(root: &x::FrameworkElement) {
+    if is_win11() {
+        return;
+    }
+    if let Ok(panel) = root.cast::<x::Panel>() {
+        let (r, g, b) = if is_dark() {
+            (0x20, 0x20, 0x20)
+        } else {
+            (0xF3, 0xF3, 0xF3)
+        };
+        if let Ok(brush) = x::SolidColorBrush::CreateInstanceWithColor(x::Color {
+            a: 255,
+            r,
+            g,
+            b,
+        }) {
+            let _ = panel.SetBackground(&brush);
+        }
+    }
+}
+
+// ---------- WinUI 2.8 loader (Win11 Dynamic Dependency + Win10 fallback) ----------
+
+static MUX_GET_FACTORY: AtomicUsize = AtomicUsize::new(0);
+
+type DllGetActivationFactoryFn =
+    unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
+type GetActivationFactoryCallback =
+    unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
+
+unsafe extern "system" fn mux_factory_trampoline(
+    activatable_class_id: *mut c_void,
+    factory: *mut *mut c_void,
+) -> HRESULT {
+    let p = MUX_GET_FACTORY.load(Ordering::Acquire);
+    if p == 0 {
+        return HRESULT(0x80040154u32 as i32); // REGDB_E_CLASSNOTREG
+    }
+    let f: DllGetActivationFactoryFn = std::mem::transmute(p);
+    f(activatable_class_id, factory)
+}
+
+/// Extracts all ActivatableClassId values from Microsoft.UI.Xaml.2.8 AppxManifest.xml.
+fn parse_activatable_classes(manifest: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let needle = "ActivatableClassId=\"";
+    let mut rest = manifest;
+    while let Some(i) = rest.find(needle) {
+        rest = &rest[i + needle.len()..];
+        if let Some(end) = rest.find('"') {
+            let id = &rest[..end];
+            if !id.is_empty() && !out.iter().any(|s| s == id) {
+                out.push(id.to_string());
+            }
+            rest = &rest[end + 1..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Loads Microsoft.UI.Xaml.2.8 on Windows 10 (without AddPackageDependency) by
+/// resolving the installed framework package path, loading Microsoft.UI.Xaml.dll,
+/// and registering its activatable classes via combase!RoRegisterActivationFactories.
+fn add_winui_win10() -> windows_core::Result<()> {
     use windows::Win32::Storage::Packaging::Appx::*;
     unsafe {
-        let id: PWSTR = TryCreatePackageDependency(
-            windows::Win32::Security::PSID::default(),
-            w!("Microsoft.UI.Xaml.2.8_8wekyb3d8bbwe"),
-            PACKAGE_VERSION::default(),
-            PackageDependencyProcessorArchitectures_Neutral
-                | PackageDependencyProcessorArchitectures_X64,
-            PackageDependencyLifetimeKind_Process,
-            PCWSTR::null(),
-            CreatePackageDependencyOptions_None,
-        )?;
-        let mut ctx = PACKAGEDEPENDENCY_CONTEXT::default();
-        AddPackageDependency(
-            PCWSTR(id.0),
-            0,
-            AddPackageDependencyOptions_None,
-            &mut ctx,
+        let family = w!("Microsoft.UI.Xaml.2.8_8wekyb3d8bbwe");
+        let mut count = 0u32;
+        let mut buf_len = 0u32;
+        let _ = FindPackagesByPackageFamily(
+            family,
+            PACKAGE_FILTER_HEAD | PACKAGE_FILTER_DIRECT,
+            &mut count,
             None,
+            &mut buf_len,
+            PWSTR::null(),
+            None,
+        );
+        if count == 0 || buf_len == 0 {
+            crate::metrics::note("winui_win10", "Microsoft.UI.Xaml.2.8 package not found");
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x80070490u32 as i32,
+            )));
+        }
+        let mut ptrs = vec![PWSTR::null(); count as usize];
+        let mut buf = vec![0u16; buf_len as usize];
+        let err = FindPackagesByPackageFamily(
+            family,
+            PACKAGE_FILTER_HEAD | PACKAGE_FILTER_DIRECT,
+            &mut count,
+            Some(ptrs.as_mut_ptr()),
+            &mut buf_len,
+            PWSTR(buf.as_mut_ptr()),
+            None,
+        );
+        if err.is_err() || count == 0 || ptrs[0].is_null() {
+            crate::metrics::note("winui_win10", &format!("FindPackages failed: {err:?}"));
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x80070490u32 as i32,
+            )));
+        }
+        let mut path_len = 0u32;
+        let _ = GetPackagePathByFullName(PCWSTR(ptrs[0].0), &mut path_len, PWSTR::null());
+        if path_len == 0 {
+            crate::metrics::note("winui_win10", "GetPackagePathByFullName returned len 0");
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x80070490u32 as i32,
+            )));
+        }
+        let mut path_buf = vec![0u16; path_len as usize];
+        let perr = GetPackagePathByFullName(
+            PCWSTR(ptrs[0].0),
+            &mut path_len,
+            PWSTR(path_buf.as_mut_ptr()),
+        );
+        if perr.is_err() {
+            crate::metrics::note("winui_win10", &format!("GetPackagePath failed: {perr:?}"));
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x80070490u32 as i32,
+            )));
+        }
+        let end = path_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(path_buf.len());
+        let pkg_dir = std::path::PathBuf::from(String::from_utf16_lossy(&path_buf[..end]));
+        let dll_path = pkg_dir.join("Microsoft.UI.Xaml.dll");
+        let manifest_path = pkg_dir.join("AppxManifest.xml");
+        crate::metrics::note("winui_win10_dir", &pkg_dir.display().to_string());
+
+        let hmod = LoadLibraryExW(
+            &HSTRING::from(dll_path.as_os_str()),
+            None,
+            LOAD_WITH_ALTERED_SEARCH_PATH,
         )?;
+        let Some(gaf) = GetProcAddress(hmod, windows::core::s!("DllGetActivationFactory")) else {
+            crate::metrics::note("winui_win10", "DllGetActivationFactory export missing");
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x80004005u32 as i32,
+            )));
+        };
+        MUX_GET_FACTORY.store(gaf as usize, Ordering::Release);
+
+        let manifest = std::fs::read_to_string(&manifest_path).unwrap_or_default();
+        let class_names = parse_activatable_classes(&manifest);
+        crate::metrics::note("winui_win10_classes", &class_names.len().to_string());
+        if class_names.is_empty() {
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x80070490u32 as i32,
+            )));
+        }
+
+        // combase!RoRegisterActivationFactories registers all WinUI 2.8 classes in-process.
+        type RoRegisterFn = unsafe extern "system" fn(
+            *const *mut c_void,
+            *const GetActivationFactoryCallback,
+            u32,
+            *mut isize,
+        ) -> HRESULT;
+        let combase = GetModuleHandleW(w!("combase.dll"))?;
+        let Some(ro_reg_ptr) =
+            GetProcAddress(combase, windows::core::s!("RoRegisterActivationFactories"))
+        else {
+            crate::metrics::note("winui_win10", "RoRegisterActivationFactories missing");
+            return Err(windows_core::Error::from_hresult(HRESULT(
+                0x80004001u32 as i32,
+            )));
+        };
+        let ro_reg: RoRegisterFn = std::mem::transmute(ro_reg_ptr);
+        let hstrings: Vec<HSTRING> = class_names.iter().map(HSTRING::from).collect();
+        let raw_ids: Vec<*mut c_void> = hstrings.iter().map(|h| h.as_raw()).collect();
+        let callbacks: Vec<GetActivationFactoryCallback> =
+            vec![mux_factory_trampoline; raw_ids.len()];
+        let mut cookie: isize = 0;
+        let hr = ro_reg(
+            raw_ids.as_ptr(),
+            callbacks.as_ptr(),
+            raw_ids.len() as u32,
+            &mut cookie,
+        );
+        crate::metrics::note("winui_win10_roreg", &format!("0x{:08X}", hr.0 as u32));
+        hr.ok()
     }
-    Ok(())
+}
+
+/// Resolves TryCreatePackageDependency/AddPackageDependency dynamically so the
+/// binary never crashes at load time on Windows 10 (where those exports do not exist).
+fn add_winui_dependency() -> windows_core::Result<()> {
+    use windows::Win32::Storage::Packaging::Appx::*;
+    type TryCreateFn = unsafe extern "system" fn(
+        windows::Win32::Security::PSID,
+        PCWSTR,
+        PACKAGE_VERSION,
+        PackageDependencyProcessorArchitectures,
+        PackageDependencyLifetimeKind,
+        PCWSTR,
+        CreatePackageDependencyOptions,
+        *mut PWSTR,
+    ) -> HRESULT;
+    type AddFn = unsafe extern "system" fn(
+        PCWSTR,
+        i32,
+        AddPackageDependencyOptions,
+        *mut PACKAGEDEPENDENCY_CONTEXT,
+        *mut PWSTR,
+    ) -> HRESULT;
+    unsafe {
+        if let Ok(kb) = GetModuleHandleW(w!("kernelbase.dll")) {
+            let p_try = GetProcAddress(kb, windows::core::s!("TryCreatePackageDependency"));
+            let p_add = GetProcAddress(kb, windows::core::s!("AddPackageDependency"));
+            if let (Some(p_try), Some(p_add)) = (p_try, p_add) {
+                let try_create: TryCreateFn = std::mem::transmute(p_try);
+                let add_dep: AddFn = std::mem::transmute(p_add);
+                let mut id = PWSTR::null();
+                let hr = try_create(
+                    windows::Win32::Security::PSID::default(),
+                    w!("Microsoft.UI.Xaml.2.8_8wekyb3d8bbwe"),
+                    PACKAGE_VERSION::default(),
+                    PackageDependencyProcessorArchitectures_Neutral
+                        | PackageDependencyProcessorArchitectures_X64,
+                    PackageDependencyLifetimeKind_Process,
+                    PCWSTR::null(),
+                    CreatePackageDependencyOptions_None,
+                    &mut id,
+                );
+                if hr.is_ok() && !id.is_null() {
+                    let mut ctx = PACKAGEDEPENDENCY_CONTEXT::default();
+                    let hr2 = add_dep(
+                        PCWSTR(id.0),
+                        0,
+                        AddPackageDependencyOptions_None,
+                        &mut ctx,
+                        std::ptr::null_mut(),
+                    );
+                    if hr2.is_ok() {
+                        crate::metrics::note("winui_mode", "dynamic_dependency");
+                        return Ok(());
+                    }
+                    crate::metrics::note(
+                        "winui_dd_add_failed",
+                        &format!("0x{:08X}", hr2.0 as u32),
+                    );
+                } else {
+                    crate::metrics::note(
+                        "winui_dd_try_failed",
+                        &format!("0x{:08X}", hr.0 as u32),
+                    );
+                }
+            }
+        }
+    }
+    crate::metrics::note("winui_mode", &format!("win10_fallback (build {})", os_build()));
+    add_winui_win10()
 }
 
 fn init_xaml() -> windows_core::Result<Core> {
@@ -290,17 +570,21 @@ fn init_xaml() -> windows_core::Result<Core> {
     unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
     add_winui_dependency()?;
     // Order matters: Application subclass, then the manager, then
-    // transparency, then the WinUI resources.
+    // transparency (Win11 Mica only), then the WinUI resources.
     let app = x::Application::compose(XApp {
         provider: x::XamlControlsXamlMetaDataProvider::new()?,
     })?;
     let manager = x::WindowsXamlManager::InitializeForCurrentThread()?;
-    if let Ok(t) = x::Window::Current().and_then(|w| w.cast::<IXamlSourceTransparency>()) {
-        unsafe {
-            let _ = t.put_IsBackgroundTransparent(true);
+    if is_win11() {
+        if let Ok(t) = x::Window::Current().and_then(|w| w.cast::<IXamlSourceTransparency>()) {
+            unsafe {
+                let _ = t.put_IsBackgroundTransparent(true);
+            }
         }
     }
-    let xcr = x::XamlControlsResources::new()?;
+    let xcr = x::XamlControlsResources::new().inspect_err(|e| {
+        crate::metrics::note("xaml_controls_resources_failed", &format!("{e:?}"));
+    })?;
     app.Resources()?
         .MergedDictionaries()?
         .Append(&xcr.cast::<x::ResourceDictionary>()?)?;
@@ -342,8 +626,13 @@ pub fn create_window(
         let hinst = GetModuleHandleW(None)?;
         let dpi = GetDpiForWindow(GetDesktopWindow()).max(96) as i32;
         let s = |v: i32| v * dpi / 96;
+        let ex_style = if is_win11() {
+            WS_EX_NOREDIRECTIONBITMAP
+        } else {
+            WINDOW_EX_STYLE(0)
+        };
         let hwnd = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
+            ex_style,
             w!("gravesnip.window"),
             &HSTRING::from(title),
             WS_OVERLAPPEDWINDOW,
@@ -366,6 +655,9 @@ pub fn create_window(
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
         let _ = SetWindowPos(island, None, 0, 0, rc.right, rc.bottom, SWP_SHOWWINDOW);
+        if let Ok(fe) = root.cast::<x::FrameworkElement>() {
+            apply_root_bg(&fe);
+        }
         source.SetContent(root)?;
         WINDOWS.with(|w| {
             w.borrow_mut().push(Host {
@@ -381,16 +673,25 @@ pub fn create_window(
     }
 }
 
-/// Mica backdrop, dark/light caption, frame extended over the client area.
+/// Mica backdrop on Win11, opaque dark/light caption on Win10.
 pub fn apply_frame(hwnd: HWND) {
     unsafe {
-        let backdrop: i32 = 2; // DWMSBT_MAINWINDOW
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop as *const _ as _,
-            4,
-        );
+        if is_win11() {
+            let backdrop: i32 = 2; // DWMSBT_MAINWINDOW
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &backdrop as *const _ as _,
+                4,
+            );
+            let m = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
+        }
         let dark: i32 = is_dark() as i32;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -398,13 +699,6 @@ pub fn apply_frame(hwnd: HWND) {
             &dark as *const _ as _,
             4,
         );
-        let m = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
     }
 }
 
@@ -521,6 +815,7 @@ pub fn theme_changed() {
                     .and_then(|c| c.cast::<x::FrameworkElement>())
                 {
                     set_theme(&c, dark);
+                    apply_root_bg(&c);
                 }
             }
         });

@@ -311,16 +311,32 @@ pub fn page_xaml(s: &Settings) -> String {
             esc(tr(S::SetDefault))
         ),
     );
+    o += &card(
+        &texts(tr(S::HotkeyPrtScn), Some(tr(S::HotkeyPrtScnSub))),
+        &toggle("HotkeyPrtScn", s.hotkey_print_screen),
+    );
+    o += &card(
+        &texts(tr(S::HotkeyRecord), Some(tr(S::HotkeyRecordSub))),
+        &toggle("HotkeyRecord", s.hotkey_record),
+    );
+    o += &card(
+        &texts(tr(S::HotkeyText), Some(tr(S::HotkeyTextSub))),
+        &toggle("HotkeyText", s.hotkey_text_extract),
+    );
 
-    // Startup and updates (ours)
+    // Startup and updates
     o += &header(tr(S::SecStartup), false);
     o += &card(
         &texts(tr(S::StartAtLogin), Some(tr(S::StartAtLoginSub))),
         &toggle("StartAtLogin", s.start_at_login),
     );
     o += &card(
-        &texts(tr(S::CheckUpdates), Some(tr(S::CheckUpdatesSub))),
-        &toggle("CheckUpdates", s.check_for_updates),
+        &texts(tr(S::CheckUpdates), Some(tr(S::UpdatesDisabledSub))),
+        &format!(
+            r#"<ToggleSwitch x:Name="CheckUpdates" IsOn="False" IsEnabled="False" OnContent="{}" OffContent="{}" MinWidth="0" HorizontalAlignment="Right" VerticalAlignment="Center" Grid.Column="2"/>"#,
+            esc(tr(S::On)),
+            esc(tr(S::Off)),
+        ),
     );
 
     // Appearance
@@ -346,7 +362,7 @@ pub fn page_xaml(s: &Settings) -> String {
     o += &format!(
         r#"<StackPanel Margin="{SUB_INDENT},24,0,0" Spacing="0">
 <TextBlock Text="{}" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,13"/>
-<TextBlock Text="gravesnip {}" FontSize="14" Margin="0,0,0,13"/>
+<TextBlock Text="SnipLite {}" FontSize="14" Margin="0,0,0,13"/>
 <TextBlock Text="{}" FontSize="14" Margin="0,0,0,12"/>
 <HyperlinkButton x:Name="SourceLink" Content="{}" Margin="0,0,0,13"/>
 <HyperlinkButton x:Name="LicenseLink" Content="{}" Margin="0,0,0,24"/>
@@ -354,7 +370,7 @@ pub fn page_xaml(s: &Settings) -> String {
 </StackPanel>"#,
         esc(tr(S::AboutApp)),
         env!("CARGO_PKG_VERSION"),
-        esc(&format!("MIT · {}", tr(S::Unaffiliated))),
+        esc(tr(S::BasedOn)),
         esc(tr(S::SourceCode)),
         esc(tr(S::License)),
         esc(tr(S::SendFeedback)),
@@ -363,7 +379,7 @@ pub fn page_xaml(s: &Settings) -> String {
     o
 }
 
-pub const REPO: &str = "https://github.com/LoreanXavier/gravesnip";
+pub const REPO: &str = "https://github.com/ibrahemelax-glitch/SnipLite";
 
 /// The last "Set as default" did not make gravesnip the default.
 static PICK_NOT_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -526,7 +542,11 @@ pub fn build(
         up(|s| s.system_audio_on_by_default = v)
     });
     on_toggled(&root, "StartAtLogin", |v| up(|s| s.start_at_login = v));
-    on_toggled(&root, "CheckUpdates", |v| up(|s| s.check_for_updates = v));
+    on_toggled(&root, "HotkeyPrtScn", |v| {
+        up(|s| s.hotkey_print_screen = v)
+    });
+    on_toggled(&root, "HotkeyRecord", |v| up(|s| s.hotkey_record = v));
+    on_toggled(&root, "HotkeyText", |v| up(|s| s.hotkey_text_extract = v));
     on_toggled(&root, "RecCursor", |v| up(|s| s.recording.show_cursor = v));
     on_value(&root, "BorderThickness", |v| {
         up(|s| s.outline_thickness = v.round() as u32);

@@ -1,4 +1,5 @@
-//! Update check: at most once a day, if "Check for updates" is on, ask
+//! Update check (disabled in SnipLite local builds to prevent upstream network calls).
+#![allow(dead_code)]
 //! GitHub for the latest release and show a notification when it is newer.
 //! This is the app's only network request. Nothing is sent beyond the
 //! request itself (User-Agent `gravesnip/<version>`).

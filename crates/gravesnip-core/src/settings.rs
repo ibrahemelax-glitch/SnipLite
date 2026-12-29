@@ -90,6 +90,10 @@ pub struct Settings {
     /// Newest version we already showed a notification for.
     pub update_notified: Option<String>,
     pub custom_hotkey: Option<Hotkey>,
+    /// Direct global hotkeys (RegisterHotKey) for hybrid Win10/11 activation.
+    pub hotkey_print_screen: bool,
+    pub hotkey_record: bool,
+    pub hotkey_text_extract: bool,
     /// Shown once on first run to help the user pick us as the handler.
     pub handler_prompt_done: bool,
     /// Win+Shift+S opened gravesnip at the last settled look (see
@@ -122,10 +126,13 @@ impl Default for Settings {
             theme: Theme::System,
             start_at_login: true,
             keep_resident: true,
-            check_for_updates: true,
+            check_for_updates: false,
             last_update_check: 0,
             update_notified: None,
             custom_hotkey: None,
+            hotkey_print_screen: true,
+            hotkey_record: true,
+            hotkey_text_extract: true,
             handler_prompt_done: false,
             handler_was_default: false,
             handler_never_ask: false,
@@ -202,6 +209,11 @@ mod tests {
         let l = Settings::load(&p);
         assert!(l.snip_outline);
         assert!(l.auto_copy_changes);
+        assert!(l.auto_save_screenshots);
+        assert!(!l.check_for_updates);
+        assert!(l.hotkey_print_screen);
+        assert!(l.hotkey_record);
+        assert!(l.hotkey_text_extract);
     }
 
     #[test]

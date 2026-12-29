@@ -174,7 +174,7 @@ fn page_xaml() -> String {
         delay_tip = tip(tr(S::Delay)),
         clock = glyph(0xE916),
         text_tip = tip(tr(S::TextExtractor)),
-        scan = glyph(0xF1A2),
+        scan = glyph(crate::glyphs::scan_cp()),
         lines = glyph(0xEA37),
         more_tip = tip(tr(S::MoreOptions)),
         more = more_icon,

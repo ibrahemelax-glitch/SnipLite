@@ -241,7 +241,7 @@ pub fn register_at(root: HKEY, exe_path: &std::path::Path) -> windows::core::Res
     set_str(root, REGISTERED_APPS, Some(APP_NAME), CAPS)?;
     // App identity for toasts from an unpackaged process.
     let aumid = format!("Software\\Classes\\AppUserModelId\\{AUMID}");
-    set_str(root, &aumid, Some("DisplayName"), APP_NAME)?;
+    set_str(root, &aumid, Some("DisplayName"), "SnipLite")?;
     let icon = exe_path
         .parent()
         .map(|d| d.join("app.png"))

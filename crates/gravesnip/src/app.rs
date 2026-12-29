@@ -34,6 +34,63 @@ const TIMER_DELAY: usize = 2;
 const TIMER_HANDLER: usize = 3;
 const TIMER_HANDLER_HOURLY: usize = 4;
 
+// Direct global hotkeys (RegisterHotKey) for reliable Win10/11 activation.
+const HK_PRTSCN: i32 = 101;
+const HK_RECORD: i32 = 102;
+const HK_TEXT: i32 = 103;
+
+fn sync_hotkeys(hwnd: HWND, s: &Settings) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_SNAPSHOT,
+    };
+    if std::env::var_os("GRAVESNIP_INSTANCE").is_some()
+        || std::env::var_os("GRAVESNIP_TEST_QUIET").is_some()
+    {
+        return;
+    }
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), HK_PRTSCN);
+        let _ = UnregisterHotKey(Some(hwnd), HK_RECORD);
+        let _ = UnregisterHotKey(Some(hwnd), HK_TEXT);
+        if s.hotkey_print_screen {
+            let r = RegisterHotKey(Some(hwnd), HK_PRTSCN, MOD_NOREPEAT, VK_SNAPSHOT.0 as u32);
+            metrics::note("hotkey_prtscn", &format!("{r:?}"));
+        }
+        if s.hotkey_record {
+            let r = RegisterHotKey(
+                Some(hwnd),
+                HK_RECORD,
+                MOD_WIN | MOD_SHIFT | MOD_NOREPEAT,
+                b'R' as u32,
+            );
+            metrics::note("hotkey_record", &format!("{r:?}"));
+        }
+        if s.hotkey_text_extract {
+            let r = RegisterHotKey(
+                Some(hwnd),
+                HK_TEXT,
+                MOD_WIN | MOD_SHIFT | MOD_NOREPEAT,
+                b'T' as u32,
+            );
+            metrics::note("hotkey_text", &format!("{r:?}"));
+        }
+    }
+}
+
+fn open_in_explorer(path: &std::path::Path) {
+    if crate::headless::refuse("explorer select") {
+        return;
+    }
+    if path.exists() {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    } else if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        registration::shell_open(&parent.display().to_string());
+    }
+}
+
 static WATCH: Mutex<Option<gravesnip_core::handler::Watch>> = Mutex::new(None);
 
 static QUEUE: Mutex<VecDeque<Forwarded>> = Mutex::new(VecDeque::new());
@@ -239,7 +296,8 @@ pub fn run(first: Forwarded, lock: InstanceLock) {
         });
         let _ = SetTimer(Some(hwnd), TIMER_HEARTBEAT, 500, None);
         crate::watchdog::start();
-        crate::update::start();
+        // Update check against upstream LoreanXavier/gravesnip is disabled in SnipLite.
+        sync_hotkeys(hwnd, &settings());
         start_handler_watch(hwnd);
         instance::serve(|m| {
             QUEUE.lock().unwrap().push_back(m);
@@ -918,9 +976,60 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             on_overlay_done();
             LRESULT(0)
         }
+        WM_HOTKEY => {
+            let t0 = metrics::qpc();
+            match wp.0 as i32 {
+                HK_PRTSCN => {
+                    let last = settings().last_mode.clone();
+                    let mode = match last.as_deref() {
+                        Some("window") => Mode::Window,
+                        Some("freeform") => Mode::Freeform,
+                        _ => Mode::Rectangle,
+                    };
+                    let req = overlay::Request {
+                        mode,
+                        enabled: ModeSet::ALL,
+                        kind: Kind::Snip,
+                        allow_kind_switch: true,
+                        text_extractor: false,
+                    };
+                    start_capture(req, 0, t0);
+                }
+                HK_RECORD => {
+                    let req = overlay::Request {
+                        mode: Mode::RectangleRecord,
+                        enabled: ModeSet::ALL,
+                        kind: Kind::Record,
+                        allow_kind_switch: true,
+                        text_extractor: false,
+                    };
+                    start_capture(req, 0, t0);
+                }
+                HK_TEXT => {
+                    let req = overlay::Request {
+                        mode: Mode::Rectangle,
+                        enabled: ModeSet::ALL,
+                        kind: Kind::Snip,
+                        allow_kind_switch: false,
+                        text_extractor: true,
+                    };
+                    start_capture(req, 0, t0);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
         WM_APP_TOAST_CLICK => {
             let p = with_app(|a| a.captures.get(wp.0).cloned()).flatten();
-            if let Some(p) = p.filter(|p| p.exists()) {
+            if lp.0 == 1 {
+                if let Some(p) = p {
+                    open_in_explorer(&p);
+                } else {
+                    let dir = screenshots_dir(&settings());
+                    let _ = std::fs::create_dir_all(&dir);
+                    registration::shell_open(&dir.display().to_string());
+                }
+            } else if let Some(p) = p.filter(|p| p.exists()) {
                 if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
                     crate::editor::open_video(&p);
                 } else {
@@ -984,6 +1093,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_APP_SETTINGS => {
+            sync_hotkeys(hwnd, &settings());
             crate::editor::theme_changed();
             LRESULT(0)
         }
@@ -1032,7 +1142,11 @@ pub fn update_settings(f: impl FnOnce(&mut Settings)) {
         apply_theme(s);
         (
             s.start_at_login,
-            s.start_at_login != before.start_at_login || s.theme != before.theme,
+            s.start_at_login != before.start_at_login
+                || s.theme != before.theme
+                || s.hotkey_print_screen != before.hotkey_print_screen
+                || s.hotkey_record != before.hotkey_record
+                || s.hotkey_text_extract != before.hotkey_text_extract,
         )
     };
     if changed {

@@ -246,7 +246,7 @@ fn write_uninstall_key(l: &Layout) -> windows::core::Result<()> {
     let exe = l.exe().display().to_string();
     let k = UNINSTALL_KEY;
     let s = |n: &str, v: &str| registration::set_str(l.root, k, Some(n), v);
-    s("DisplayName", APP_NAME)?;
+    s("DisplayName", "SnipLite")?;
     s("DisplayVersion", env!("CARGO_PKG_VERSION"))?;
     s("Publisher", PUBLISHER)?;
     s("DisplayIcon", &format!("{exe},0"))?;

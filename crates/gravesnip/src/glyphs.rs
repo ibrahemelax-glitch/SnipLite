@@ -8,17 +8,39 @@ use crate::overlay::layout::Id;
 use gravesnip_core::uri::Mode;
 use std::sync::OnceLock;
 
-pub fn font_family() -> &'static str {
-    static F: OnceLock<&'static str> = OnceLock::new();
-    F.get_or_init(|| {
+pub fn has_fluent_icons() -> bool {
+    static H: OnceLock<bool> = OnceLock::new();
+    *H.get_or_init(|| {
         let fonts = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())
             + "\\Fonts\\SegoeIcons.ttf";
-        if std::path::Path::new(&fonts).exists() {
-            "Segoe Fluent Icons"
-        } else {
-            "Segoe MDL2 Assets"
-        }
+        std::path::Path::new(&fonts).exists()
     })
+}
+
+pub fn font_family() -> &'static str {
+    if has_fluent_icons() {
+        "Segoe Fluent Icons"
+    } else {
+        "Segoe MDL2 Assets"
+    }
+}
+
+/// Code point for the text extractor/scan icon, with a Windows 10 MDL2 fallback.
+pub fn scan_cp() -> u32 {
+    if has_fluent_icons() {
+        0xF1A2
+    } else {
+        0xE8A5
+    }
+}
+
+/// Code point for Text Extractor overlay button, with a Windows 10 MDL2 fallback.
+pub fn text_extract_str() -> &'static str {
+    if has_fluent_icons() {
+        TEXT_EXTRACT
+    } else {
+        TEXT
+    }
 }
 
 pub const CAMERA: &str = "\u{E722}";
@@ -98,7 +120,7 @@ pub fn for_id(id: Id) -> &'static str {
         Id::RecCancel => CLOSE,
         Id::QuickMarkup => QUICK_MARKUP,
         Id::ColorPicker => EYEDROPPER,
-        Id::TextExtractor => TEXT_EXTRACT,
+        Id::TextExtractor => text_extract_str(),
         Id::Close | Id::Cancel => CLOSE,
         Id::Back => BACK,
         Id::CopyAll => COPY,
