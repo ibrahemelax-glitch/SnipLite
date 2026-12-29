@@ -403,31 +403,44 @@ fn add_winui_win10() -> windows_core::Result<()> {
                 0x80070490u32 as i32,
             )));
         }
-        let mut path_len = 0u32;
-        let _ = GetPackagePathByFullName(PCWSTR(ptrs[0].0), &mut path_len, None);
-        if path_len == 0 {
-            crate::metrics::note("winui_win10", "GetPackagePathByFullName returned len 0");
+        let mut chosen_dir: Option<std::path::PathBuf> = None;
+        for full_name in ptrs.iter().take(count as usize) {
+            if full_name.is_null() {
+                continue;
+            }
+            let name = full_name.to_string().unwrap_or_default();
+            if !name.contains("_x64_") {
+                continue;
+            }
+            let mut path_len = 0u32;
+            let _ = GetPackagePathByFullName(PCWSTR(full_name.0), &mut path_len, None);
+            if path_len == 0 {
+                continue;
+            }
+            let mut path_buf = vec![0u16; path_len as usize];
+            if GetPackagePathByFullName(
+                PCWSTR(full_name.0),
+                &mut path_len,
+                Some(PWSTR(path_buf.as_mut_ptr())),
+            )
+            .is_ok()
+            {
+                let end = path_buf
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(path_buf.len());
+                chosen_dir = Some(std::path::PathBuf::from(String::from_utf16_lossy(
+                    &path_buf[..end],
+                )));
+                break;
+            }
+        }
+        let Some(pkg_dir) = chosen_dir else {
+            crate::metrics::note("winui_win10", "no x64 Microsoft.UI.Xaml.2.8 package found");
             return Err(windows_core::Error::from_hresult(HRESULT(
                 0x80070490u32 as i32,
             )));
-        }
-        let mut path_buf = vec![0u16; path_len as usize];
-        let perr = GetPackagePathByFullName(
-            PCWSTR(ptrs[0].0),
-            &mut path_len,
-            Some(PWSTR(path_buf.as_mut_ptr())),
-        );
-        if perr.is_err() {
-            crate::metrics::note("winui_win10", &format!("GetPackagePath failed: {perr:?}"));
-            return Err(windows_core::Error::from_hresult(HRESULT(
-                0x80070490u32 as i32,
-            )));
-        }
-        let end = path_buf
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(path_buf.len());
-        let pkg_dir = std::path::PathBuf::from(String::from_utf16_lossy(&path_buf[..end]));
+        };
         let dll_path = pkg_dir.join("Microsoft.UI.Xaml.dll");
         let manifest_path = pkg_dir.join("AppxManifest.xml");
         crate::metrics::note("winui_win10_dir", &pkg_dir.display().to_string());
